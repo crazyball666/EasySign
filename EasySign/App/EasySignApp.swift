@@ -197,17 +197,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         )
         let hotKey = TransferHotKeyController(
-            onTrigger: { [weak dropShelf] in
+            onTrigger: { [weak dropShelf, weak service] in
+                let shortcut = TransferHotKeyShortcut.load()
+                service?.logger.log(.info, tool: "transfer", "全局快捷键 \(shortcut.displayString) 已触发悬浮投放窗")
                 dropShelf?.toggleNearMouse()
             },
-            onRegistrationChanged: { [weak service] status in
+            onRegistrationChanged: { [weak service] shortcut, status in
                 if status != noErr {
-                    service?.logger.log(.warn, tool: "transfer", "全局快捷键 ⌃⌥S 注册失败（可能已被其他应用占用），OSStatus=\(status)")
+                    service?.logger.log(.warn, tool: "transfer", "全局快捷键 \(shortcut.displayString) 注册失败（可能已被其他应用占用），OSStatus=\(status)")
+                } else {
+                    service?.logger.log(.info, tool: "transfer", "全局快捷键 \(shortcut.displayString) 注册成功")
                 }
             }
         )
         let hotKeyEnabled = UserDefaults.standard.object(forKey: SettingsKey.transferHotKeyEnabled.rawValue) as? Bool ?? true
-        hotKey.setEnabled(hotKeyEnabled)
+        hotKey.apply(shortcut: TransferHotKeyShortcut.load(), enabled: hotKeyEnabled)
 
         hotKeyObserver = NotificationCenter.default.addObserver(
             forName: .transferHotKeySettingChanged,
@@ -215,7 +219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             queue: .main
         ) { [weak hotKey] _ in
             let enabled = UserDefaults.standard.object(forKey: SettingsKey.transferHotKeyEnabled.rawValue) as? Bool ?? true
-            hotKey?.setEnabled(enabled)
+            hotKey?.apply(shortcut: TransferHotKeyShortcut.load(), enabled: enabled)
         }
 
         service.onFileReceived = { [weak notifications] name, url, isImage, peerName in

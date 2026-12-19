@@ -18,6 +18,8 @@ public enum SettingsKey: String {
     case transferAutoRevealInFinder
     case transferNotifyOnSendSuccess
     case transferHotKeyEnabled
+    case transferHotKeyKeyCode
+    case transferHotKeyModifiers
     case interfaceTheme
 }
 
@@ -73,6 +75,7 @@ public final class SettingsStore: ObservableObject {
                     .transferStealthMode, .transferRetentionDays,
                     .transferReceiveDir, .transferAutoRevealInFinder,
                     .transferNotifyOnSendSuccess, .transferHotKeyEnabled,
+                    .transferHotKeyKeyCode, .transferHotKeyModifiers,
                     .interfaceTheme] {
             defaults.removeObject(forKey: key.rawValue)
         }

@@ -52,8 +52,9 @@ final class TransferDropShelfController {
 
         panel.setFrameOrigin(NSPoint(x: originX, y: originY))
         panel.alphaValue = 1
-        // nonactivatingPanel 下 makeKeyAndOrderFront 可正常接收 Esc 按键，同时不抢占 Finder 的 active 焦点。
-        panel.makeKeyAndOrderFront(nil)
+        // nonactivatingPanel 下先置顶再 makeKey，确保跨 App / 全屏 Space 也能稳定弹出并接收 Esc。
+        panel.orderFrontRegardless()
+        panel.makeKey()
     }
 
     func hide(animated: Bool = false) {
@@ -111,7 +112,7 @@ final class TransferDropShelfController {
             defer: false
         )
         p.level = .floating
-        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = true

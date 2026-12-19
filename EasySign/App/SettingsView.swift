@@ -8,6 +8,9 @@ struct SettingsView: View {
 
     @Environment(\.openWindow) private var openWindow
     @State private var launchAtLogin = LaunchAtLogin.isEnabled
+    @State private var hotKeyShortcut = TransferHotKeyShortcut.load()
+    @State private var isRecordingHotKey = false
+    @State private var hotKeyMonitor: Any?
 
     var body: some View {
         GlassCanvas {
@@ -96,8 +99,29 @@ struct SettingsView: View {
                 }
                 Toggle("收到文件后自动在 Finder 中显示", isOn: autoRevealBinding)
                 Toggle("快捷发送完成时显示通知", isOn: notifyOnSendBinding)
-                Toggle("全局快捷键唤起悬浮投放窗 (⌃⌥S)", isOn: hotKeyEnabledBinding)
+                Toggle("全局快捷键唤起悬浮投放窗", isOn: hotKeyEnabledBinding)
+                if hotKeyEnabledBinding.wrappedValue {
+                    LabeledContent("快捷键") {
+                        HStack(spacing: 6) {
+                            Button(isRecordingHotKey ? "请按下组合键 (Esc 取消)" : hotKeyShortcut.displayString) {
+                                toggleHotKeyRecording()
+                            }
+                            .controlSize(.small)
+                            .buttonStyle(.bordered)
+                            if hotKeyShortcut != .defaultShortcut {
+                                Button("默认") {
+                                    stopHotKeyRecording()
+                                    TransferHotKeyShortcut.clear()
+                                    hotKeyShortcut = .defaultShortcut
+                                    NotificationCenter.default.post(name: .transferHotKeySettingChanged, object: nil)
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                }
             }
+            .onDisappear { stopHotKeyRecording() }
             Section {
                 Button("清空传输历史", role: .destructive) { transfer.clearHistory() }
                 Button("清空已配对设备", role: .destructive) { transfer.clearPairedDevices() }
@@ -256,5 +280,36 @@ struct SettingsView: View {
                 NotificationCenter.default.post(name: .transferHotKeySettingChanged, object: nil)
             }
         )
+    }
+
+    private func toggleHotKeyRecording() {
+        if isRecordingHotKey {
+            stopHotKeyRecording()
+            return
+        }
+        isRecordingHotKey = true
+        hotKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53 { // Escape
+                stopHotKeyRecording()
+                return nil
+            }
+            guard let shortcut = TransferHotKeyShortcut.from(event: event) else {
+                NSSound.beep()
+                return nil
+            }
+            shortcut.save()
+            hotKeyShortcut = shortcut
+            stopHotKeyRecording()
+            NotificationCenter.default.post(name: .transferHotKeySettingChanged, object: nil)
+            return nil
+        }
+    }
+
+    private func stopHotKeyRecording() {
+        isRecordingHotKey = false
+        if let monitor = hotKeyMonitor {
+            NSEvent.removeMonitor(monitor)
+            hotKeyMonitor = nil
+        }
     }
 }
