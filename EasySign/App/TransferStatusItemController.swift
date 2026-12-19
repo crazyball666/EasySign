@@ -161,13 +161,27 @@ final class TransferStatusItemController: NSObject, NSPopoverDelegate {
                 guard key != self.lastIconKey else { return }
                 self.lastIconKey = key
                 button.image = self.makeStatusImage(isConnected: connected, isTransferring: isTransferring)
+                button.contentTintColor = nil
+                button.alphaValue = (connected || isTransferring) ? 1.0 : 0.72
                 button.toolTip = tip
             }
             .store(in: &cancellables)
     }
 
     private func makeStatusImage(isConnected: Bool, isTransferring: Bool) -> NSImage? {
-        let symbolName = isTransferring ? "arrow.up.arrow.down.circle.fill" : (isConnected ? "arrow.left.arrow.right.circle.fill" : "arrow.left.arrow.right")
+        if isTransferring {
+            let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
+            let img = NSImage(systemSymbolName: "arrow.up.arrow.down.circle.fill", accessibilityDescription: "互传传输中")?
+                .withSymbolConfiguration(config)
+            img?.isTemplate = true
+            return img
+        }
+        if let brand = NSImage(named: "MenuBarIcon")?.copy() as? NSImage {
+            brand.size = NSSize(width: 18, height: 18)
+            brand.isTemplate = true
+            return brand
+        }
+        let symbolName = isConnected ? "arrow.left.arrow.right.circle.fill" : "arrow.left.arrow.right"
         let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
         let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "互传")?
             .withSymbolConfiguration(config)
