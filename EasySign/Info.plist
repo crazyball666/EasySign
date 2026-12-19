@@ -51,6 +51,28 @@
 	<string></string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>EasySign 互传需要在局域网内与你的另一台设备直接通信。</string>
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>通过 EasySign 发送</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>sendFilesViaService</string>
+			<key>NSPortName</key>
+			<string>EasySign</string>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.item</string>
+			</array>
+			<key>NSSendTypes</key>
+			<array>
+				<string>public.file-url</string>
+			</array>
+		</dict>
+	</array>
 	<key>UTImportedTypeDeclarations</key>
 	<array>
 		<dict>

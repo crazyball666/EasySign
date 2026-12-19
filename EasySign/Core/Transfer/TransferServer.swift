@@ -130,10 +130,15 @@ final class TransferConnection {
     /// 以 WS .binary 帧发送原始字节(文件/图片分块)。
     /// `completion` 在本块被 Network.framework 接收处理后回调,供发送侧做背压。
     func sendBinary(_ data: Data, completion: @escaping () -> Void = {}) {
+        sendBinaryChecked(data) { _ in completion() }
+    }
+
+    /// 透传 `NWError?` 的二进制分块发送入口，供发送侧在断连/写失败时立刻中止。
+    func sendBinaryChecked(_ data: Data, completion: @escaping (NWError?) -> Void) {
         let meta = NWProtocolWebSocket.Metadata(opcode: .binary)
         let ctx = NWConnection.ContentContext(identifier: "bin", metadata: [meta])
         nw.send(content: data, contentContext: ctx, isComplete: true,
-                completion: .contentProcessed { _ in completion() })
+                completion: .contentProcessed { completion($0) })
     }
 
     func cancel() { nw.cancel() }

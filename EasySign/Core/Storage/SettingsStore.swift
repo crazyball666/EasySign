@@ -14,6 +14,10 @@ public enum SettingsKey: String {
     case enableExperimental
     case transferStealthMode
     case transferRetentionDays
+    case transferReceiveDir
+    case transferAutoRevealInFinder
+    case transferNotifyOnSendSuccess
+    case transferHotKeyEnabled
     case interfaceTheme
 }
 
@@ -66,7 +70,10 @@ public final class SettingsStore: ObservableObject {
         for key in [SettingsKey.defaultOutputDir, .autoCleanWorkspace, .workspaceRetentionDays,
                     .logRetentionDays, .recentFilesCap, .launchRestoresLastTool,
                     .lastActiveTool, .windowSize, .sidebarWidth, .enableExperimental,
-                    .transferStealthMode, .transferRetentionDays, .interfaceTheme] {
+                    .transferStealthMode, .transferRetentionDays,
+                    .transferReceiveDir, .transferAutoRevealInFinder,
+                    .transferNotifyOnSendSuccess, .transferHotKeyEnabled,
+                    .interfaceTheme] {
             defaults.removeObject(forKey: key.rawValue)
         }
     }

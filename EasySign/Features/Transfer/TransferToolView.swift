@@ -322,10 +322,24 @@ struct TransferToolView: View {
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
         var handled = false
+        let group = DispatchGroup()
+        var urls: [URL] = []
+        let lock = NSLock()
         for p in providers where p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
             handled = true
+            group.enter()
             _ = p.loadObject(ofClass: URL.self) { url, _ in
-                if let url { DispatchQueue.main.async { service.sendFile(url) } }
+                defer { group.leave() }
+                if let url {
+                    lock.lock(); urls.append(url); lock.unlock()
+                }
+            }
+        }
+        if handled {
+            group.notify(queue: .main) {
+                if !urls.isEmpty {
+                    service.sendFiles(urls, source: .app)
+                }
             }
         }
         return handled
@@ -337,16 +351,14 @@ struct TransferToolView: View {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.begin { response in
-            guard response == .OK else { return }
-            for url in panel.urls {
-                service.sendFile(url)
-            }
+            guard response == .OK, !panel.urls.isEmpty else { return }
+            service.sendFiles(panel.urls, source: .app)
         }
     }
 
     private var syncCard: some View {
         Toggle(isOn: $service.clipboardSyncEnabled) {
-            Label("共享剪贴板(文本)", systemImage: "doc.on.clipboard")
+            Label("共享剪贴板", systemImage: "doc.on.clipboard")
         }
         .glassSurface(.standard, radius: GlassMetric.radiusMedium, padding: 12)
     }
@@ -394,8 +406,12 @@ struct TransferToolView: View {
                     Text("暂无记录").foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
-                    Button("清理历史和收到的文件") { showClearHistoryConfirm = true }
-                        .controlSize(.small)
+                    HStack(spacing: 8) {
+                        Button("清空历史记录") { showClearHistoryConfirm = true }
+                            .controlSize(.small)
+                        Button("打开接收目录") { NSWorkspace.shared.open(TransferPaths.receiveDirectory) }
+                            .controlSize(.small)
+                    }
                     if service.history.count > 6 {
                         // 记录多时锁定高度,卡片内独立滚动,避免整页被撑得过长。
                         ScrollView { historyList }.frame(height: 360)
@@ -418,11 +434,11 @@ struct TransferToolView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassSurface(.inset, radius: GlassMetric.radiusMedium, padding: GlassMetric.spacingM)
-        .confirmationDialog("清理传输历史?", isPresented: $showClearHistoryConfirm, titleVisibility: .visible) {
-            Button("清理历史和收到的文件", role: .destructive) { service.clearHistory() }
+        .confirmationDialog("清空传输历史?", isPresented: $showClearHistoryConfirm, titleVisibility: .visible) {
+            Button("清空历史记录", role: .destructive) { service.clearHistory() }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("会删除全部历史记录,以及保存在本机 inbox 里收到的文件。不可撤销。")
+            Text("会清空全部历史记录及旧版内部缓存文件，不会删除当前接收文件夹中的文件。不可撤销。")
         }
     }
 
@@ -436,7 +452,7 @@ struct TransferToolView: View {
     }
 
     private func historyRow(_ item: TransferItem) -> some View {
-        HStack(spacing: 8) {
+        let row = HStack(spacing: 8) {
             Image(systemName: item.direction == .incoming ? "arrow.down.circle" : "arrow.up.circle")
                 .foregroundStyle(item.direction == .incoming ? palette.success : palette.primaryStart)
 
@@ -446,6 +462,13 @@ struct TransferToolView: View {
             historyRowActions(item)
         }
         .padding(.vertical, 4)
+
+        if let url = item.localURL, FileManager.default.fileExists(atPath: url.path) {
+            return AnyView(row.onDrag {
+                NSItemProvider(object: url as NSURL)
+            })
+        }
+        return AnyView(row)
     }
 
     private func historyRowContent(_ item: TransferItem) -> some View {
@@ -480,6 +503,14 @@ struct TransferToolView: View {
 
         case .file:
             if let url = item.localURL {
+                Button {
+                    let pb = NSPasteboard.general
+                    pb.clearContents()
+                    pb.writeObjects([url as NSURL])
+                } label: { Image(systemName: "doc.on.doc") }
+                .buttonStyle(.borderless)
+                .help("复制文件")
+
                 Button {
                     NSWorkspace.shared.open(url)
                 } label: { Image(systemName: "arrow.up.right.square") }

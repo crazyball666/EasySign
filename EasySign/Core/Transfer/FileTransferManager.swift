@@ -86,7 +86,80 @@ final class FileTransferManager {
         }
     }
 
-    // —— 发送 ——
+    /// 可校验成败的发送入口：连接断开、读盘失败或底层发送报错时立即中止，不调用 `complete`。
+    func sendChecked(id: String, name: String, fileURL: URL, isImage: Bool,
+                     isStillValid: @escaping () -> Bool,
+                     offer: @escaping (_ id: String, _ name: String, _ size: Int) -> Bool,
+                     sendBinary: @escaping (_ data: Data, _ done: @escaping (Error?) -> Void) -> Void,
+                     complete: @escaping (_ id: String) -> Void,
+                     done: @escaping (_ errorMessage: String?) -> Void) {
+        sendQueue.async {
+            guard isStillValid() else {
+                done("连接已断开")
+                return
+            }
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+                  let size = attrs[.size] as? Int else {
+                done("无法读取文件：\(name)")
+                return
+            }
+            guard let handle = try? FileHandle(forReadingFrom: fileURL) else {
+                done("无法打开文件：\(name)")
+                return
+            }
+            defer { try? handle.close() }
+
+            guard offer(id, name, size) else {
+                done("连接已断开")
+                return
+            }
+
+            let sem = DispatchSemaphore(value: 0)
+            var sent = 0
+            var lastEmit = 0
+            var sendError: Error?
+
+            while true {
+                guard isStillValid() else {
+                    done("连接已断开")
+                    return
+                }
+                let chunk: Data
+                do {
+                    chunk = try handle.read(upToCount: Self.chunkSize) ?? Data()
+                } catch {
+                    done("读取文件失败：\(name)")
+                    return
+                }
+                if chunk.isEmpty { break }
+
+                sendError = nil
+                sendBinary(chunk) { err in
+                    sendError = err
+                    sem.signal()
+                }
+                sem.wait()
+                if sendError != nil {
+                    done("发送中断：\(name)")
+                    return
+                }
+                sent += chunk.count
+                if sent - lastEmit >= 512 * 1024 || sent >= size {
+                    lastEmit = sent
+                    self.onProgress?(Progress(id: id, name: name, direction: .outgoing, bytes: sent, total: size))
+                }
+            }
+
+            guard isStillValid() else {
+                done("连接已断开")
+                return
+            }
+            complete(id)
+            done(nil)
+        }
+    }
+
+    // —— 发送(旧签名兼容既有单测)——
     /// 发送一个文件。`offer` 闭包负责发 .fileOffer/.clipboardImageOffer 控制帧;
     /// `sendBinary` 发二进制块;`complete` 发 .fileComplete。
     func send(id: String, name: String, fileURL: URL, isImage: Bool,

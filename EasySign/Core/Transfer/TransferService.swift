@@ -70,12 +70,33 @@ private final class TransferConnectionCloseOnce: @unchecked Sendable {
 /// 互传服务门面。串联身份 / 监听 / 连接 / 剪贴板 / 配对,持有 @Published 状态供 UI 观察。
 /// 设计要点:剪贴板同步、收消息不依赖主窗口(本对象活在 ServiceHub,App 生命周期)。
 final class TransferService: ObservableObject {
+    enum SendSource {
+        case app
+        case statusBar
+        case dropShelf
+        case finderService
+    }
+
+    struct SendFilesResult {
+        let queued: Int
+        let skippedDirectories: Int
+        let transferIDs: [String]
+        let errorMessage: String?
+
+        var didQueueAny: Bool { queued > 0 }
+    }
+
     private struct ActiveOutboundAttempt {
         let id: UUID
         let origin: TransferConnectionOrigin
     }
 
     let logger: LoggerService
+
+    /// 外部交互回调（主线程）：通知管理器、菜单栏反馈、悬浮投放窗订阅。
+    var onFileReceived: ((_ name: String, _ url: URL, _ isImage: Bool, _ peerName: String) -> Void)?
+    var onSendCompleted: ((_ names: [String], _ peerName: String, _ source: SendSource) -> Void)?
+    var onSendFailed: ((_ message: String, _ source: SendSource) -> Void)?
 
     @Published var connectionState: ConnectionState = .idle
     @Published var clipboardSyncEnabled = false
@@ -151,17 +172,21 @@ final class TransferService: ObservableObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 if isImage {
-                    // 图片:仅在剪贴板同步开启时写入剪贴板(与文本一致);文件保留在 inbox 供历史打开。
+                    // 图片:仅在剪贴板同步开启时写入剪贴板(与文本一致);文件保留在接收目录供历史打开。
+                    let peerName = self.currentPeerName()
                     if self.clipboardSyncEnabled, let png = try? Data(contentsOf: url) {
                         self.monitor.applyIncomingImage(pngData: png, hash: ClipboardCodec.hash(data: png))
                     }
                     self.appendHistory(TransferItem(kind: .image, direction: .incoming,
-                                                    preview: "图片", peerName: self.currentPeerName(),
+                                                    preview: "图片", peerName: peerName,
                                                     localURL: url))
+                    self.onFileReceived?(name.isEmpty ? "图片" : name, url, true, peerName)
                 } else {
+                    let peerName = self.currentPeerName()
                     self.appendHistory(TransferItem(kind: .file, direction: .incoming,
-                                                    preview: name, peerName: self.currentPeerName(),
+                                                    preview: name, peerName: peerName,
                                                     localURL: url))
+                    self.onFileReceived?(name, url, false, peerName)
                 }
             }
         }
@@ -1328,19 +1353,167 @@ final class TransferService: ObservableObject {
 
     /// 发送一个本地文件给当前已连接对端(分块二进制帧,流式读盘)。
     func sendFile(_ url: URL) {
-        guard case .connected = connectionState, let conn = activeConn else { return }
+        _ = sendFiles([url], source: .app)
+    }
+
+    /// 批量发送本地文件给当前已连接对端；会自动跳过文件夹与不可读路径。
+    @discardableResult
+    func sendFiles(_ urls: [URL], source: SendSource = .app) -> SendFilesResult {
+        guard case .connected(let peerName) = connectionState, let conn = activeConn else {
+            let msg = "未连接到设备，请先连接后再发送。"
+            onSendFailed?(msg, source)
+            return SendFilesResult(queued: 0, skippedDirectories: 0, transferIDs: [], errorMessage: msg)
+        }
+
+        let fm = FileManager.default
+        var sendable: [URL] = []
+        var skippedDirs = 0
+        for url in urls {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
+            if isDir.boolValue {
+                skippedDirs += 1
+                continue
+            }
+            if fm.isReadableFile(atPath: url.path) {
+                sendable.append(url)
+            }
+        }
+
+        guard !sendable.isEmpty else {
+            let msg = skippedDirs > 0 ? "暂不支持直接发送文件夹，请先压缩后再发送。" : "未找到可发送的文件。"
+            onSendFailed?(msg, source)
+            return SendFilesResult(queued: 0, skippedDirectories: skippedDirs, transferIDs: [], errorMessage: msg)
+        }
+
+        let batchTotal = sendable.count
+        var succeededNames: [String] = []
+        var failedNames: [String] = []
+        var lastError: String?
+        let transferIDs = sendable.map { _ in UUID().uuidString }
+
+        for (index, url) in sendable.enumerated() {
+            let id = transferIDs[index]
+            let name = url.lastPathComponent
+            fileManager.sendChecked(
+                id: id,
+                name: name,
+                fileURL: url,
+                isImage: false,
+                isStillValid: { [weak self, weak conn] in
+                    guard let self, let conn else { return false }
+                    return self.activeConn === conn
+                },
+                offer: { [weak self, weak conn] id, name, size in
+                    guard let self, let conn, self.activeConn === conn else { return false }
+                    conn.send(.fileOffer(id: id, name: name, size: size))
+                    return true
+                },
+                sendBinary: { [weak self, weak conn] data, done in
+                    guard let self, let conn, self.activeConn === conn else {
+                        done(NSError(domain: "EasySignTransfer", code: -1, userInfo: [NSLocalizedDescriptionKey: "连接已断开"]))
+                        return
+                    }
+                    conn.sendBinaryChecked(data) { err in
+                        done(err)
+                    }
+                },
+                complete: { [weak self, weak conn] id in
+                    guard let self, let conn, self.activeConn === conn else { return }
+                    conn.send(.fileComplete(id: id))
+                },
+                done: { [weak self] errorMessage in
+                    DispatchQueue.main.async {
+                        guard let self else { return }
+                        if let errorMessage {
+                            self.activeTransfers.removeAll { $0.id == id }
+                            failedNames.append(name)
+                            lastError = errorMessage
+                        } else {
+                            self.appendHistory(TransferItem(kind: .file, direction: .outgoing,
+                                                            preview: name, peerName: peerName,
+                                                            localURL: url))
+                            succeededNames.append(name)
+                        }
+
+                        if succeededNames.count + failedNames.count == batchTotal {
+                            if failedNames.isEmpty {
+                                if skippedDirs > 0 {
+                                    let annotated = succeededNames.count == 1
+                                        ? ["\(succeededNames[0])（已跳过 \(skippedDirs) 个文件夹）"]
+                                        : succeededNames
+                                    self.onSendCompleted?(annotated, peerName, source)
+                                } else {
+                                    self.onSendCompleted?(succeededNames, peerName, source)
+                                }
+                            } else if succeededNames.isEmpty {
+                                self.onSendFailed?(lastError ?? "发送失败，请检查连接后重试。", source)
+                            } else {
+                                self.onSendFailed?("已发送 \(succeededNames.count) 个，失败 \(failedNames.count) 个（\(lastError ?? "连接已断开")）。", source)
+                            }
+                        }
+                    }
+                }
+            )
+        }
+
+        return SendFilesResult(queued: sendable.count, skippedDirectories: skippedDirs, transferIDs: transferIDs, errorMessage: nil)
+    }
+
+    /// 发送剪贴板里的图片（如果用户主动点击了“发送剪贴板”按钮，即使关闭了自动同步也允许手动发送）。
+    func sendImageData(_ data: Data, source: SendSource = .app) {
+        guard case .connected(let peerName) = connectionState, let conn = activeConn else {
+            onSendFailed?("未连接到设备，请先连接后再发送。", source)
+            return
+        }
         let id = UUID().uuidString
-        let name = url.lastPathComponent
-        fileManager.send(id: id, name: name, fileURL: url, isImage: false,
-            offer: { [weak conn] id, name, size in conn?.send(.fileOffer(id: id, name: name, size: size)) },
-            sendBinary: { [weak conn] data, done in
-                if let c = conn { c.sendBinary(data, completion: done) } else { done() }
+        let hash = ClipboardCodec.hash(data: data)
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("eztx-\(id).png")
+        guard (try? data.write(to: tmp)) != nil else {
+            onSendFailed?("无法读取剪贴板图片。", source)
+            return
+        }
+        fileManager.sendChecked(
+            id: id,
+            name: "image.png",
+            fileURL: tmp,
+            isImage: true,
+            isStillValid: { [weak self, weak conn] in
+                guard let self, let conn else { return false }
+                return self.activeConn === conn
             },
-            complete: { [weak conn] id in conn?.send(.fileComplete(id: id)) },
-            done: { [weak self] in DispatchQueue.main.async {
-                self?.appendHistory(TransferItem(kind: .file, direction: .outgoing,
-                                                 preview: name, peerName: self?.currentPeerName() ?? "对方设备"))
-            } })
+            offer: { [weak self, weak conn] id, _, size in
+                guard let self, let conn, self.activeConn === conn else { return false }
+                conn.send(.clipboardImageOffer(id: id, size: size, hash: hash))
+                return true
+            },
+            sendBinary: { [weak self, weak conn] data, done in
+                guard let self, let conn, self.activeConn === conn else {
+                    done(NSError(domain: "EasySignTransfer", code: -1, userInfo: [NSLocalizedDescriptionKey: "连接已断开"]))
+                    return
+                }
+                conn.sendBinaryChecked(data) { err in
+                    done(err)
+                }
+            },
+            complete: { [weak self, weak conn] id in
+                guard let self, let conn, self.activeConn === conn else { return }
+                conn.send(.fileComplete(id: id))
+            },
+            done: { [weak self] errorMessage in
+                try? FileManager.default.removeItem(at: tmp)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if let errorMessage {
+                        self.activeTransfers.removeAll { $0.id == id }
+                        self.onSendFailed?(errorMessage, source)
+                    } else {
+                        self.appendHistory(TransferItem(kind: .image, direction: .outgoing, preview: "图片", peerName: peerName))
+                        self.onSendCompleted?(["剪贴板图片"], peerName, source)
+                    }
+                }
+            }
+        )
     }
 
     // MARK: - 剪贴板
@@ -1379,7 +1552,10 @@ final class TransferService: ObservableObject {
         history.insert(item, at: 0)
         if history.count > 200 {
             let dropped = history.removeLast()
-            if let url = dropped.localURL { try? FileManager.default.removeItem(at: url) }
+            // 仅自动删除旧版内部 inbox 里的已接收文件，绝不误删 outgoing 原文件或自定义接收目录里的文件。
+            if dropped.direction == .incoming, let url = dropped.localURL, TransferPaths.isInLegacyInbox(url) {
+                try? FileManager.default.removeItem(at: url)
+            }
         }
         historyStore.save(history)
     }

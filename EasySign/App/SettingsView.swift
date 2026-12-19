@@ -77,6 +77,27 @@ struct SettingsView: View {
                            text: retentionBinding.wrappedValue == 0 ? "永久" : "\(retentionBinding.wrappedValue) 天",
                            value: retentionBinding, in: 0...365)
             }
+            Section("接收与快捷操作") {
+                LabeledContent("接收文件夹") {
+                    HStack(spacing: 6) {
+                        Text(receiveDirDisplayText)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .foregroundStyle(.secondary)
+                        Button("选择…") { chooseReceiveDirectory() }
+                            .controlSize(.small)
+                        Button("打开") { NSWorkspace.shared.open(TransferPaths.receiveDirectory) }
+                            .controlSize(.small)
+                        if settings.string(.transferReceiveDir) != nil {
+                            Button("默认") { settings.set(nil, for: .transferReceiveDir) }
+                                .controlSize(.small)
+                        }
+                    }
+                }
+                Toggle("收到文件后自动在 Finder 中显示", isOn: autoRevealBinding)
+                Toggle("快捷发送完成时显示通知", isOn: notifyOnSendBinding)
+                Toggle("全局快捷键唤起悬浮投放窗 (⌃⌥S)", isOn: hotKeyEnabledBinding)
+            }
             Section {
                 Button("清空传输历史", role: .destructive) { transfer.clearHistory() }
                 Button("清空已配对设备", role: .destructive) { transfer.clearPairedDevices() }
@@ -189,6 +210,50 @@ struct SettingsView: View {
             set: {
                 settings.set($0, for: .transferStealthMode)
                 transfer.setStealthMode($0)
+            }
+        )
+    }
+
+    private var receiveDirDisplayText: String {
+        TransferPaths.receiveDirectory.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
+    }
+
+    private func chooseReceiveDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = TransferPaths.receiveDirectory
+        if panel.runModal() == .OK, let url = panel.url {
+            settings.set(url.path, for: .transferReceiveDir)
+        }
+    }
+
+    private var autoRevealBinding: Binding<Bool> {
+        Binding(
+            get: { settings.bool(.transferAutoRevealInFinder) },
+            set: { settings.set($0, for: .transferAutoRevealInFinder) }
+        )
+    }
+
+    private var notifyOnSendBinding: Binding<Bool> {
+        Binding(
+            get: {
+                UserDefaults.standard.object(forKey: SettingsKey.transferNotifyOnSendSuccess.rawValue) as? Bool ?? true
+            },
+            set: { settings.set($0, for: .transferNotifyOnSendSuccess) }
+        )
+    }
+
+    private var hotKeyEnabledBinding: Binding<Bool> {
+        Binding(
+            get: {
+                UserDefaults.standard.object(forKey: SettingsKey.transferHotKeyEnabled.rawValue) as? Bool ?? true
+            },
+            set: {
+                settings.set($0, for: .transferHotKeyEnabled)
+                NotificationCenter.default.post(name: .transferHotKeySettingChanged, object: nil)
             }
         )
     }

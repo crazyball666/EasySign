@@ -55,7 +55,17 @@ struct RootView: View {
             if let id = newValue { hub.settings.set(id, for: .lastActiveTool) }
             clearInitialFocus()
         }
-        .onAppear { clearInitialFocus() }
+        .onAppear {
+            clearInitialFocus()
+            if let window = NSApp.windows.first(where: { $0.title == "EasySign" || $0.identifier?.rawValue == "main" }) {
+                NotificationCenter.default.post(name: .transferMainWindowDidAppear, object: window)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .transferSelectTool)) { note in
+            if let toolId = note.object as? String, ToolRegistry.tool(forId: toolId) != nil {
+                selection = toolId
+            }
+        }
     }
 
     /// AppKit 会在窗口成 key / 内容重建时把第一个文本控件设为第一响应者
