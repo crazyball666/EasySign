@@ -29,20 +29,56 @@ jobs:
         id: ver
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
-      - name: Build (ad-hoc signed, Release)
+      - name: Import Developer ID certificate
+        id: signing
+        env:
+          DEVELOPER_ID_P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
         run: |
-          # 必须让 Xcode 做 ad-hoc 签名(identity "-"),不能 CODE_SIGNING_ALLOWED=NO
-          # 整个跳过:跳过签名会导致 bundle 没有封印、appex 的 sandbox entitlements
-          # 不被嵌入,pluginkit 验签失败拒绝注册 QuickLook 扩展(插件永远不生效)。
-          # ad-hoc 签名不需要任何证书,CI 上开箱即用。
+          if [ -z "$DEVELOPER_ID_P12_BASE64" ] || [ -z "$DEVELOPER_ID_P12_PASSWORD" ] \
+             || [ -z "$ASC_KEY_ID" ] || [ -z "$ASC_ISSUER_ID" ] || [ -z "$ASC_KEY_P8_BASE64" ]; then
+            echo "::error::缺少签名/公证 Secrets（DEVELOPER_ID_P12_BASE64 / DEVELOPER_ID_P12_PASSWORD / ASC_KEY_ID / ASC_ISSUER_ID / ASC_KEY_P8_BASE64）"
+            exit 1
+          fi
+
+          KEYCHAIN_PATH="$RUNNER_TEMP/easysign-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
+          CERT_PATH="$RUNNER_TEMP/developer-id.p12"
+          ASC_KEY_PATH="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+
+          echo "$DEVELOPER_ID_P12_BASE64" | base64 --decode > "$CERT_PATH"
+          echo "$ASC_KEY_P8_BASE64" | base64 --decode > "$ASC_KEY_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$DEVELOPER_ID_P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+
+          echo "keychain_path=$KEYCHAIN_PATH" >> "$GITHUB_OUTPUT"
+          echo "asc_key_path=$ASC_KEY_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Build (Developer ID signed, Hardened Runtime, Release)
+        run: |
           xcodebuild -project EasySign.xcodeproj -scheme EasySign -configuration Release \
             -derivedDataPath build \
             MARKETING_VERSION=${{ steps.ver.outputs.version }} \
             CURRENT_PROJECT_VERSION=${{ github.run_number }} \
-            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="-" DEVELOPMENT_TEAM="" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="Developer ID Application" \
+            DEVELOPMENT_TEAM="35ZLHHTRAP" \
+            ENABLE_HARDENED_RUNTIME=YES \
+            OTHER_CODE_SIGN_FLAGS="--timestamp" \
             build
 
-      - name: Package .dmg
+          APP="build/Build/Products/Release/EasySign.app"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+
+      - name: Package & sign .dmg
         run: |
           brew install create-dmg
           APP="build/Build/Products/Release/EasySign.app"
@@ -54,6 +90,30 @@ jobs:
             "$DMG" "$APP" \
           || hdiutil create -volname "EasySign ${{ steps.ver.outputs.version }}" \
                -srcfolder "$APP" -ov -format UDZO "$DMG"
+          codesign --force --sign "Developer ID Application" --timestamp "$DMG"
+
+      - name: Notarize & staple .dmg
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          DMG="EasySign-${{ steps.ver.outputs.version }}.dmg"
+          xcrun notarytool submit "$DMG" \
+            --key "${{ steps.signing.outputs.asc_key_path }}" \
+            --key-id "$ASC_KEY_ID" \
+            --issuer "$ASC_ISSUER_ID" \
+            --wait
+          xcrun stapler staple "$DMG"
+          xcrun stapler validate "$DMG"
+          spctl --assess --type open --context context:primary-signature --verbose "$DMG"
+
+      - name: Cleanup signing material
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/developer-id.p12" "${{ steps.signing.outputs.asc_key_path }}"
+          if [ -n "${{ steps.signing.outputs.keychain_path }}" ]; then
+            security delete-keychain "${{ steps.signing.outputs.keychain_path }}" || true
+          fi
 
       - name: Generate release notes
         run: |
