@@ -72,6 +72,7 @@ jobs:
             CODE_SIGN_IDENTITY="Developer ID Application" \
             DEVELOPMENT_TEAM="35ZLHHTRAP" \
             ENABLE_HARDENED_RUNTIME=YES \
+            CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO \
             OTHER_CODE_SIGN_FLAGS="--timestamp" \
             build
 
@@ -98,11 +99,23 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
         run: |
           DMG="EasySign-${{ steps.ver.outputs.version }}.dmg"
-          xcrun notarytool submit "$DMG" \
+          RESULT_JSON="$(xcrun notarytool submit "$DMG" \
             --key "${{ steps.signing.outputs.asc_key_path }}" \
             --key-id "$ASC_KEY_ID" \
             --issuer "$ASC_ISSUER_ID" \
-            --wait
+            --wait \
+            --output-format json)"
+          echo "$RESULT_JSON"
+          SUBMISSION_ID="$(echo "$RESULT_JSON" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("id",""))')"
+          STATUS="$(echo "$RESULT_JSON" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("status",""))')"
+          if [ "$STATUS" != "Accepted" ]; then
+            echo "::error::公证未通过（status=$STATUS, id=$SUBMISSION_ID），正在拉取详细原因…"
+            xcrun notarytool log "$SUBMISSION_ID" \
+              --key "${{ steps.signing.outputs.asc_key_path }}" \
+              --key-id "$ASC_KEY_ID" \
+              --issuer "$ASC_ISSUER_ID" || true
+            exit 1
+          fi
           xcrun stapler staple "$DMG"
           xcrun stapler validate "$DMG"
           spctl --assess --type open --context context:primary-signature --verbose "$DMG"
